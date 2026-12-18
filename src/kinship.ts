@@ -1,37 +1,21 @@
-import { checkGenerationSpan, selfGeneration } from "./generations.ts";
+import {
+  checkGenerationSpan,
+  selfGeneration,
+  maxGenerations,
+} from "./generations.ts";
 import type { Branch, FamilyData, Person } from "./model.ts";
 import { siblingIdsFor } from "./familyRelations.ts";
 import {
   completeKinship,
   explicitKinship,
+  parentRoles,
   relationExclusions,
 } from "./automaticKinship.ts";
 
 type KinshipData = Pick<FamilyData, "people" | "families" | "selfId">;
 const relative = (p: Person) => p.kind !== "friend";
 
-// Explicit roles also work when a parent's gender has been left blank.
-export function parentRoles(person: Person, people: readonly Person[]) {
-  if (person.parentRoles)
-    return {
-      father: person.parentRoles.father ?? "",
-      mother: person.parentRoles.mother ?? "",
-    };
-  const parents = person.parentIds
-    .map((id) => people.find((p) => p.id === id))
-    .filter((p) => p !== undefined);
-  const father =
-    parents.find(
-      (p) => p.gender === "male" || /^(爸爸|父亲|爸)$/.test(p.relation),
-    )?.id || "";
-  const mother =
-    parents.find(
-      (p) =>
-        p.id !== father &&
-        (p.gender === "female" || /^(妈妈|母亲|妈)$/.test(p.relation)),
-    )?.id || "";
-  return { father, mother };
-}
+export { parentRoles };
 
 // Keep partner links reciprocal, including when replacing an existing partner.
 export function upsertKinship(
@@ -46,26 +30,58 @@ export function upsertKinship(
     )
   )
     throw new Error("请为儿女选择已记录的家人，不能选择自己或朋友");
-  const original = people;
-  const previous = people.find((p) => p.id === person.id);
-  const requestedSiblings = person.siblingIds ?? [];
+  const draft = person;
+  const original = new Map(people.map((p) => [p.id, p]));
+  const previous = original.get(person.id);
+  const incomingSiblings = people
+    .filter((p) => p.siblingIds?.includes(person.id))
+    .map((p) => p.id);
+  const requestedSiblings = person.siblingIds ?? incomingSiblings;
   const requestedParents = person.parentIds;
+  const missingParents = (previous?.parentIds ?? []).filter(
+    (id) => !requestedParents.includes(id),
+  );
+  const missingSiblings = [
+    ...new Set([...(previous?.siblingIds ?? []), ...incomingSiblings]),
+  ].filter((id) => !requestedSiblings.includes(id));
+  // A live picker carries the old inference markers on an actual deselection.
+  // A resolved preview, however, may lack links simply because their source
+  // disappeared. Don't turn those retractions into permanent exclusions.
+  const removedParents = missingParents.filter(
+    (id) =>
+      !previous?.inferredParentIds?.includes(id) ||
+      person.inferredParentIds?.includes(id),
+  );
+  const removedSiblings = missingSiblings.filter(
+    (id) =>
+      !previous?.inferredSiblingIds?.includes(id) ||
+      person.inferredSiblingIds?.includes(id),
+  );
   person = relationExclusions(
     relationExclusions(
       explicitKinship(person),
       "excludedParentIds",
-      previous?.parentIds.filter((id) => !requestedParents.includes(id)) ?? [],
+      [...(previous?.excludedParentIds ?? []), ...removedParents],
       requestedParents,
     ),
     "excludedSiblingIds",
-    previous?.siblingIds?.filter((id) => !requestedSiblings.includes(id)) ?? [],
+    [...(previous?.excludedSiblingIds ?? []), ...removedSiblings],
     requestedSiblings,
   );
+  if (
+    previous &&
+    relative(person) &&
+    !previous.partnerId &&
+    !person.partnerId
+  ) {
+    const incoming = people.find((p) => p.partnerId === person.id);
+    if (incoming) person = { ...person, partnerId: incoming.id };
+  }
   people = people.map(explicitKinship);
   const updated: Person[] = people
     .filter((p) => p.id !== person.id)
     .map((p) => {
-      const before = original.find((other) => other.id === p.id)!;
+      const before = original.get(p.id)!;
       const selectedChild = relative(person) && childIds?.includes(p.id);
       const removeParent =
         !relative(person) || (childIds !== undefined && !selectedChild);
@@ -74,9 +90,7 @@ export function upsertKinship(
         !selectedChild &&
         before.parentIds.includes(person.id);
       const parentIds = removeParent
-        ? (removedChild ? before.parentIds : p.parentIds).filter(
-            (id) => id !== person.id,
-          )
+        ? p.parentIds.filter((id) => id !== person.id)
         : selectedChild
           ? [
               ...new Set([
@@ -87,15 +101,24 @@ export function upsertKinship(
               ]),
             ]
           : p.parentIds;
-      if (parentIds.length > 2)
+      if (
+        parentIds.length > 2 ||
+        (selectedChild &&
+          before.parentIds.length === 2 &&
+          !before.parentIds.includes(person.id))
+      )
         throw new Error("这位儿女已有两位父母，请先调整已有的父母连接");
-      let roles = removedChild ? before.parentRoles : p.parentRoles;
-      if (removeParent && roles)
+      let roles = p.parentRoles;
+      if (
+        removeParent &&
+        roles &&
+        (roles.father === person.id || roles.mother === person.id)
+      )
         roles = {
           father: roles.father === person.id ? "" : roles.father,
           mother: roles.mother === person.id ? "" : roles.mother,
         };
-      if (selectedChild && parentIds.includes(person.id)) {
+      if (selectedChild && !before.parentIds.includes(person.id)) {
         const existing = parentRoles(p, people);
         if (person.gender === "male" && !existing.father)
           roles = { ...existing, father: person.id };
@@ -103,15 +126,18 @@ export function upsertKinship(
           roles = { ...existing, mother: person.id };
       }
       const siblings = (p.siblingIds ?? []).filter((id) => id !== person.id);
-      if (relative(person) && person.siblingIds?.includes(p.id))
+      if (
+        relative(person) &&
+        requestedSiblings.includes(p.id) &&
+        (p.siblingIds?.includes(person.id) ||
+          (person.siblingIds?.includes(p.id) &&
+            !previous?.siblingIds?.includes(p.id)))
+      )
         siblings.push(person.id);
       p = relationExclusions(
         p,
         "excludedSiblingIds",
-        previous?.siblingIds?.includes(p.id) &&
-          !requestedSiblings.includes(p.id)
-          ? [person.id]
-          : [],
+        person.excludedSiblingIds?.includes(p.id) ? [person.id] : [],
         requestedSiblings.includes(p.id) ? [person.id] : [],
       );
       p = relationExclusions(
@@ -148,15 +174,13 @@ export function upsertKinship(
   // Editing must preserve the member's original position in lists and layouts.
   const index = people.findIndex((p) => p.id === person.id);
   updated.splice(index < 0 ? updated.length : index, 0, person);
-  return completeKinship(updated);
+  // updated contains explicit edges only. Carry the unstripped records for
+  // label reconciliation, using the draft so an intentional edit wins.
+  original.set(draft.id, draft);
+  return completeKinship(updated, original);
 }
 
-export function synchronizeGenerations(
-  people: readonly Person[],
-  selfId: string,
-  editedId: string,
-) {
-  const relatives = people.filter(relative);
+function generationLinks(relatives: readonly Person[]) {
   const links = new Map(
     relatives.map((p) => [p.id, [] as { id: string; step: number }[]]),
   );
@@ -175,7 +199,13 @@ export function synchronizeGenerations(
       links.get(id)!.push({ id: p.id, step: 0 });
     }
   }
-  if (!links.has(editedId)) return [...people];
+  return links;
+}
+
+function generationOffsets(
+  links: ReturnType<typeof generationLinks>,
+  editedId: string,
+) {
   const offsets = new Map([[editedId, 0]]);
   const queue = [editedId];
   for (let i = 0; i < queue.length; i++) {
@@ -193,24 +223,64 @@ export function synchronizeGenerations(
       }
     }
   }
-  const edited = relatives.find((p) => p.id === editedId)!;
-  const anchor = offsets.has(selfId)
-    ? relatives.find((p) => p.id === selfId)!
-    : (relatives.find((p) => p.id === edited.partnerId) ??
-      relatives.find((p) => p.id === edited.parentIds[0]) ??
-      relatives.find((p) => p.id !== editedId && offsets.has(p.id)) ??
-      edited);
-  const base =
-    (anchor.id === selfId ? selfGeneration : anchor.generation) -
-    offsets.get(anchor.id)!;
+  return offsets;
+}
+
+// Check each connected component once, not once for every recorded sibling.
+export function checkKinshipGraph(people: readonly Person[], selfId: string) {
+  const links = generationLinks(people.filter(relative));
+  const visited = new Set<string>();
+  for (const id of links.keys()) {
+    if (visited.has(id)) continue;
+    const offsets = generationOffsets(links, id);
+    const values = [...offsets.values()];
+    if (offsets.has(selfId))
+      checkGenerationSpan(
+        values.map((v) => selfGeneration + v - offsets.get(selfId)!),
+      );
+    else if (Math.max(...values) - Math.min(...values) >= maxGenerations)
+      throw new Error(
+        `家族树最多支持 ${maxGenerations} 代，请调整辈分或亲属连接`,
+      );
+    for (const key of offsets.keys()) visited.add(key);
+  }
+}
+
+export function synchronizeGenerations(
+  people: readonly Person[],
+  selfId: string,
+  editedId?: string,
+) {
+  const relatives = people.filter(relative);
+  const links = generationLinks(relatives);
+  const byId = new Map(relatives.map((p) => [p.id, p]));
+  const generations = new Map<string, number>();
+  // Saves re-anchor just the edited component; restores repair every component
+  // even when its edges were already complete. Disconnected rows stay manual.
+  for (const id of editedId === undefined ? links.keys() : [editedId]) {
+    if (!links.has(id) || generations.has(id)) continue;
+    const offsets = generationOffsets(links, id);
+    const edited = byId.get(id)!;
+    const anchor = offsets.has(selfId)
+      ? byId.get(selfId)!
+      : (byId.get(edited.partnerId) ??
+        byId.get(edited.parentIds[0]) ??
+        (editedId === undefined
+          ? edited
+          : relatives.find((p) => p.id !== id && offsets.has(p.id))) ??
+        edited);
+    const base =
+      (anchor.id === selfId ? selfGeneration : anchor.generation) -
+      offsets.get(anchor.id)!;
+    for (const [key, step] of offsets) generations.set(key, base + step);
+  }
   checkGenerationSpan(
-    relatives.map((p) =>
-      offsets.has(p.id) ? base + offsets.get(p.id)! : p.generation,
-    ),
+    relatives.map((p) => generations.get(p.id) ?? p.generation),
   );
-  return people.map((p) =>
-    offsets.has(p.id) ? { ...p, generation: base + offsets.get(p.id)! } : p,
-  );
+  return people.map((p) => {
+    const generation = generations.get(p.id) ?? p.generation;
+    return generation === p.generation ? p : { ...p, generation };
+  });
 }
 
 export function inferPlacement(

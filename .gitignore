@@ -26,3 +26,6 @@ android/keystore/
 android/keystore.properties
 releases/
 qa/
+
+# Local, plaintext user exports (never use as fixtures)
+家族备份*.json

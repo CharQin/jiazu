@@ -4,9 +4,10 @@ const config: CapacitorConfig = {
   appId: "cn.jiazu.family",
   appName: "家族",
   webDir: "dist",
-  backgroundColor: "#f7f9f6",
+  backgroundColor: "#f5f4ef",
+  loggingBehavior: "none",
   android: {
-    backgroundColor: "#f7f9f6",
+    backgroundColor: "#f5f4ef",
     allowMixedContent: false,
     // Standard WebView input keeps Chinese IME edits synchronized with form state.
     captureInput: false,

@@ -1,6 +1,14 @@
 import type { Person } from "./model.ts";
 
-export function siblingIdsFor(person: Person, people: readonly Person[]) {
+type SiblingRecord = Pick<
+  Person,
+  "id" | "kind" | "parentIds" | "siblingIds" | "excludedSiblingIds"
+>;
+
+export function siblingIdsFor(
+  person: SiblingRecord,
+  people: readonly SiblingRecord[],
+) {
   if (person.kind === "friend") return [];
   return people
     .filter(
@@ -16,7 +24,7 @@ export function siblingIdsFor(person: Person, people: readonly Person[]) {
     .map((p) => p.id);
 }
 
-export function siblingGroups(people: readonly Person[]) {
+export function siblingGroups(people: readonly SiblingRecord[]) {
   const members = people.filter((p) => p.kind !== "friend");
   const adjacency = new Map(
     members.map((p) => [p.id, siblingIdsFor(p, members)]),

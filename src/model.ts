@@ -7,11 +7,14 @@ import {
   birthdayError,
   birthdayParts,
   completeBirthday,
-  nextLunarBirthday,
-} from "./birthday.ts";
-import type { BirthdayParts } from "./birthday.ts";
+} from "./birthdayDate.ts";
+import type { BirthdayParts } from "./birthdayDate.ts";
 import { legacyDemo } from "./legacyDemo.ts";
-import { synchronizeGenerations, upsertKinship } from "./kinship.ts";
+import {
+  checkKinshipGraph,
+  synchronizeGenerations,
+  upsertKinship,
+} from "./kinship.ts";
 import { completeKinship } from "./automaticKinship.ts";
 export type Branch = "home" | "father" | "mother" | "other";
 export type Gender = "male" | "female" | "other";
@@ -205,15 +208,6 @@ export function ageLabel(
     ? `约${new Date().getFullYear() - Number(year)}岁`
     : "";
 }
-export function upcomingBirthdays(people: Person[], now = new Date()) {
-  return people
-    .filter((p) => p.birthday && !p.deceased && !isFriend(p))
-    .flatMap((person) => {
-      const next = nextLunarBirthday(person.birthday, now);
-      return next ? [{ person, ...next }] : [];
-    })
-    .sort((a, b) => a.days - b.days);
-}
 export function createEmpty(name = "", title = ""): FamilyData {
   const selfId = uid(),
     familyId = uid();
@@ -284,44 +278,48 @@ export function saveFamilyPerson(
   });
 }
 export function completeFamilyRelations(data: FamilyData): FamilyData {
-  let people = completeKinship(data.people);
-  for (const p of people) {
-    const original = data.people.find((other) => other.id === p.id)!;
-    if (
-      p.parentIds.join() !== original.parentIds.join() ||
-      p.siblingIds?.join() !== original.siblingIds?.join()
-    )
-      people = synchronizeGenerations(people, data.selfId, p.id);
-  }
-  return { ...data, people };
+  return {
+    ...data,
+    people: synchronizeGenerations(completeKinship(data.people), data.selfId),
+  };
 }
 export function relationshipPath(data: FamilyData, to: string): Person[] {
-  const queue: string[][] = [[data.selfId]],
-    visited = new Set<string>([data.selfId]);
-  while (queue.length) {
-    const path = queue.shift()!,
-      id = path[path.length - 1];
-    if (id === to) return path.map((v) => data.people.find((p) => p.id === v)!);
-    const p = data.people.find((x) => x.id === id);
-    if (!p) continue;
-    const adjacent = [
+  const byId = new Map(data.people.map((p) => [p.id, p]));
+  if (!byId.has(to) || !byId.has(data.selfId)) return [];
+  const incoming = new Map<string, string[]>();
+  for (const p of data.people) {
+    for (const id of new Set([
+      ...p.parentIds,
+      p.partnerId,
+      ...(p.siblingIds ?? []),
+    ])) {
+      if (!id) continue;
+      if (!incoming.has(id)) incoming.set(id, []);
+      incoming.get(id)!.push(p.id);
+    }
+  }
+  const queue = [data.selfId],
+    previous = new Map<string, string>([[data.selfId, ""]]);
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i],
+      p = byId.get(id)!;
+    if (id === to) {
+      const path: Person[] = [];
+      for (let key = id; key; key = previous.get(key)!)
+        path.push(byId.get(key)!);
+      return path.reverse();
+    }
+    for (const next of [
       ...p.parentIds,
       ...(p.siblingIds ?? []),
       p.partnerId,
-      ...data.people
-        .filter(
-          (x) =>
-            x.parentIds.includes(id) ||
-            x.partnerId === id ||
-            x.siblingIds?.includes(id),
-        )
-        .map((x) => x.id),
-    ].filter(Boolean);
-    for (const next of adjacent)
-      if (!visited.has(next)) {
-        visited.add(next);
-        queue.push([...path, next]);
+      ...(incoming.get(id) ?? []),
+    ]) {
+      if (byId.has(next) && !previous.has(next)) {
+        previous.set(next, id);
+        queue.push(next);
       }
+    }
   }
   return [];
 }
@@ -330,6 +328,8 @@ export function validateData(value: unknown): FamilyData {
   if (
     !d ||
     d.version !== 1 ||
+    (d.revision !== undefined && d.revision !== 2) ||
+    (d.demo !== undefined && typeof d.demo !== "boolean") ||
     !Array.isArray(d.people) ||
     !Array.isArray(d.families) ||
     !Array.isArray(d.memories) ||
@@ -352,7 +352,20 @@ export function validateData(value: unknown): FamilyData {
     "familyId",
     "partnerId",
   ] as const;
-  const ids = new Set(d.people.map((p) => p.id)),
+  if (
+    !d.people.every(
+      (p) =>
+        p &&
+        typeof p === "object" &&
+        Array.isArray(p.parentIds) &&
+        (p.siblingIds === undefined || Array.isArray(p.siblingIds)),
+    ) ||
+    !d.families.every((f) => f && typeof f === "object") ||
+    !d.memories.every((m) => m && typeof m === "object")
+  )
+    throw new Error("备份中的记录格式不完整");
+  const byId = new Map(d.people.map((p) => [p.id, p]));
+  const ids = new Set(byId.keys()),
     familyIds = new Set(d.families.map((f) => f.id));
   if (
     ids.size !== d.people.length ||
@@ -366,10 +379,12 @@ export function validateData(value: unknown): FamilyData {
         typeof f.id === "string" &&
         f.id.length > 0 &&
         typeof f.name === "string" &&
+        typeof f.branch === "string" &&
         Object.hasOwn(branchInfo, f.branch),
     )
   )
     throw new Error("备份中的家庭信息不完整");
+  const partnerOf = new Map<string, string>();
   for (const p of d.people) {
     if (
       !textFields.every((k) => typeof p[k] === "string") ||
@@ -409,9 +424,13 @@ export function validateData(value: unknown): FamilyData {
               typeof id !== "string" ||
               !ids.has(id) ||
               id === p.id ||
-              isFriend(d.people.find((other) => other.id === id)!) ||
+              isFriend(byId.get(id)!) ||
               (field === "inferredParentIds" && !p.parentIds.includes(id)) ||
-              (field === "inferredSiblingIds" && !p.siblingIds?.includes(id)),
+              (field === "inferredSiblingIds" && !p.siblingIds?.includes(id)) ||
+              (field === "excludedParentIds" && p.parentIds.includes(id)) ||
+              (field === "excludedSiblingIds" &&
+                (p.siblingIds?.includes(id) ||
+                  byId.get(id)!.siblingIds?.includes(p.id))),
           ))
       )
         throw new Error("自动亲属关系格式有误");
@@ -426,27 +445,28 @@ export function validateData(value: unknown): FamilyData {
             !ids.has(id) ||
             id === p.id ||
             id === p.partnerId ||
+            byId.get(id)?.partnerId === p.id ||
             p.parentIds.includes(id) ||
-            d.people
-              .find((other) => other.id === id)
-              ?.parentIds.includes(p.id) ||
-            isFriend(d.people.find((other) => other.id === id)!),
+            byId.get(id)?.parentIds.includes(p.id) ||
+            isFriend(byId.get(id)!),
         ))
     )
       throw new Error("兄弟姐妹的连接有误，不能与父母、儿女或伴侣重复");
-    if (p.kind && p.kind !== "family" && p.kind !== "friend")
+    if (p.kind !== undefined && p.kind !== "family" && p.kind !== "friend")
       throw new Error("成员类型有误");
     if (p.deceased !== undefined && typeof p.deceased !== "boolean")
       throw new Error("离世状态格式有误");
     if (
       p.maritalStatus !== undefined &&
-      !Object.hasOwn(maritalStatusInfo, p.maritalStatus)
+      (typeof p.maritalStatus !== "string" ||
+        !Object.hasOwn(maritalStatusInfo, p.maritalStatus))
     )
       throw new Error("婚姻状况格式有误");
     if (p.parentRoles !== undefined) {
       if (
         !p.parentRoles ||
         typeof p.parentRoles !== "object" ||
+        Array.isArray(p.parentRoles) ||
         ![p.parentRoles.father, p.parentRoles.mother].every(
           (id) =>
             id === undefined ||
@@ -468,7 +488,7 @@ export function validateData(value: unknown): FamilyData {
     )
       throw new Error("朋友不参与亲属辈分关系");
     if (p.friendOfId) {
-      const host = d.people.find((x) => x.id === p.friendOfId);
+      const host = byId.get(p.friendOfId);
       if (
         !isFriend(p) ||
         !host ||
@@ -478,12 +498,10 @@ export function validateData(value: unknown): FamilyData {
         throw new Error("朋友关联的家人有误");
     }
     if (
-      p.parentIds.some((id) => isFriend(d.people.find((x) => x.id === id)!)) ||
-      (p.partnerId && isFriend(d.people.find((x) => x.id === p.partnerId)!))
+      p.parentIds.some((id) => isFriend(byId.get(id)!)) ||
+      (p.partnerId && isFriend(byId.get(p.partnerId)!))
     )
       throw new Error("朋友不能作为亲属关系的父母或伴侣");
-    if (p.avatar && !/^data:image\/(png|jpeg|webp);base64,/.test(p.avatar))
-      p.avatar = "";
     if (
       p.birthday &&
       (!/^\d{4}-\d{2}-\d{2}$/.test(p.birthday) ||
@@ -493,9 +511,12 @@ export function validateData(value: unknown): FamilyData {
         p.birthday > today())
     )
       throw new Error("请填写有效的出生日期");
-    if (p.birthdayParts) {
+    if (p.birthdayParts !== undefined) {
       const parts = p.birthdayParts;
       if (
+        !parts ||
+        typeof parts !== "object" ||
+        Array.isArray(parts) ||
         ![parts.year, parts.month, parts.day].every(
           (v) => typeof v === "string",
         ) ||
@@ -508,30 +529,43 @@ export function validateData(value: unknown): FamilyData {
     if (
       p.partnerId &&
       (p.parentIds.includes(p.partnerId) ||
-        d.people.find((x) => x.id === p.partnerId)!.parentIds.includes(p.id))
+        byId.get(p.partnerId)!.parentIds.includes(p.id))
     )
       throw new Error("父母或子女不能同时关联为伴侣");
+    if (p.partnerId) {
+      if (
+        (partnerOf.has(p.id) && partnerOf.get(p.id) !== p.partnerId) ||
+        (partnerOf.has(p.partnerId) && partnerOf.get(p.partnerId) !== p.id)
+      )
+        throw new Error("同一成员不能同时关联多位伴侣");
+      partnerOf.set(p.id, p.partnerId);
+      partnerOf.set(p.partnerId, p.id);
+    }
   }
   checkGenerationSpan(
     d.people.filter((p) => !isFriend(p)).map((p) => p.generation),
   );
-  const done = new Set<string>(),
-    stack = new Set<string>();
-  function visit(id: string) {
-    if (stack.has(id)) throw new Error("父母关系存在循环，请检查备份");
-    if (done.has(id)) return;
-    stack.add(id);
-    d.people.find((p) => p.id === id)!.parentIds.forEach(visit);
-    stack.delete(id);
-    done.add(id);
-  }
-  d.people.forEach((p) => visit(p.id));
+  // Process leaves before their parents. A cycle leaves unprocessed members;
+  // a malformed chain can reach the input limit without using the JS stack.
+  const childCounts = new Map(d.people.map((p) => [p.id, 0]));
   for (const p of d.people)
-    if (p.siblingIds?.length) synchronizeGenerations(d.people, d.selfId, p.id);
+    for (const id of p.parentIds) childCounts.set(id, childCounts.get(id)! + 1);
+  const leaves = d.people.filter((p) => childCounts.get(p.id) === 0);
+  for (const leaf of leaves)
+    for (const id of leaf.parentIds) {
+      const count = childCounts.get(id)! - 1;
+      childCounts.set(id, count);
+      if (!count) leaves.push(byId.get(id)!);
+    }
+  if (leaves.length !== d.people.length)
+    throw new Error("父母关系存在循环，请检查备份");
+  checkKinshipGraph(d.people, d.selfId);
   if (
+    new Set(d.memories.map((m) => m.id)).size !== d.memories.length ||
     !d.memories.every(
       (m) =>
         typeof m.id === "string" &&
+        m.id.length > 0 &&
         typeof m.personId === "string" &&
         (!m.personId || ids.has(m.personId)) &&
         ["date", "kind", "title", "note"].every(
@@ -541,7 +575,12 @@ export function validateData(value: unknown): FamilyData {
     )
   )
     throw new Error("往来记录格式有误");
-  return { ...d, demo: Boolean(d.demo) };
+  const people = d.people.map((p) =>
+    p.avatar && !/^data:image\/(png|jpeg|webp);base64,/.test(p.avatar)
+      ? { ...p, avatar: "" }
+      : p,
+  );
+  return { ...d, people, demo: Boolean(d.demo) };
 }
 function fingerprint(value: unknown) {
   let hash = 2166136261;
@@ -567,23 +606,21 @@ export function migrateData(data: FamilyData): FamilyData {
         p.id === data.selfId ? { ...p, relation: "" } : p,
       ),
     };
-  const samples = legacyDemo.people as Record<
-    string,
-    { hash: number; fields: Record<string, number> }
-  >;
-  const sampleMemories = legacyDemo.memories as Record<
-    string,
-    { hash: number; fields: Record<string, number> }
-  >;
+  type Sample = { hash: number; fields: Record<string, number> };
+  const samples = new Map<string, Sample>(Object.entries(legacyDemo.people));
+  const sampleMemories = new Map<string, Sample>(
+    Object.entries(legacyDemo.memories),
+  );
+  const legacyKeys = new Set<string>(["id", ...legacyDemo.fields]);
   const memories = data.memories
     .filter(
       (m) =>
-        !sampleMemories[m.id] ||
+        !sampleMemories.has(m.id) ||
         fingerprint([m.personId, m.date, m.kind, m.title, m.note]) !==
-          sampleMemories[m.id].hash,
+          sampleMemories.get(m.id)!.hash,
     )
     .map((m) => {
-      const sample = sampleMemories[m.id];
+      const sample = sampleMemories.get(m.id);
       if (!sample) return m;
       return Object.fromEntries(
         Object.entries(m).map(([k, v]) => [
@@ -594,9 +631,12 @@ export function migrateData(data: FamilyData): FamilyData {
     });
   const customized = data.people.filter(
     (p) =>
-      !samples[p.id] ||
+      !samples.has(p.id) ||
+      // The old fingerprints cannot certify a record with newer fields as
+      // untouched. Retain it rather than discard a change such as deceased.
+      Object.keys(p).some((key) => !legacyKeys.has(key)) ||
       fingerprint(legacyDemo.fields.map((k) => p[k as keyof Person])) !==
-        samples[p.id].hash,
+        samples.get(p.id)!.hash,
   );
   const retained = new Set([
     data.selfId,
@@ -613,6 +653,8 @@ export function migrateData(data: FamilyData): FamilyData {
     for (const id of [
       ...person.parentIds,
       ...(person.siblingIds ?? []),
+      ...(person.excludedSiblingIds ?? []),
+      ...(person.excludedParentIds ?? []),
       person.partnerId,
       person.friendOfId,
     ].filter(Boolean)) {
@@ -626,7 +668,7 @@ export function migrateData(data: FamilyData): FamilyData {
   const people = data.people
     .filter((p) => retained.has(p.id))
     .map((p) => {
-      const sample = samples[p.id];
+      const sample = samples.get(p.id);
       if (!sample) return p;
       const clean = Object.fromEntries(
         Object.entries(p).map(([k, v]) => [
@@ -640,7 +682,7 @@ export function migrateData(data: FamilyData): FamilyData {
             : v,
         ]),
       ) as unknown as Person;
-      if (clean.birthdayParts)
+      if (clean.birthdayParts && p.birthday && !clean.birthday)
         clean.birthdayParts = birthdayParts(clean.birthday);
       return clean;
     });
@@ -671,48 +713,4 @@ export function migrateData(data: FamilyData): FamilyData {
       })),
     memories,
   };
-}
-let database: Promise<IDBDatabase> | undefined;
-function db() {
-  return (database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("jiazu-local", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("data");
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  }));
-}
-export async function readData(): Promise<FamilyData | null> {
-  const database = await db();
-  return new Promise((resolve, reject) => {
-    const request = database
-      .transaction("data")
-      .objectStore("data")
-      .get("family");
-    request.onsuccess = () => {
-      try {
-        resolve(
-          request.result
-            ? validateData(
-                completeFamilyRelations(
-                  migrateData(validateData(request.result)),
-                ),
-              )
-            : null,
-        );
-      } catch (e) {
-        reject(e);
-      }
-    };
-    request.onerror = () => reject(request.error);
-  });
-}
-export async function writeData(data: FamilyData) {
-  const database = await db();
-  return new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction("data", "readwrite");
-    transaction.objectStore("data").put(data, "family");
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error);
-    transaction.onabort = () => reject(transaction.error);
-  });
 }

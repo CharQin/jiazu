@@ -4,10 +4,10 @@ import { test } from "node:test";
 import {
   createEmpty,
   relationshipPath,
-  upcomingBirthdays,
   validateData,
   migrateData,
 } from "../src/model.ts";
+import { upcomingBirthdays } from "../src/birthday.ts";
 
 test("a new family contains only its owner and no example information", () => {
   const data = validateData(createEmpty("小秦", "秦家的故事"));

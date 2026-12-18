@@ -10,7 +10,7 @@ import {
   maritalStatusInfo,
   maritalStatusOptions,
 } from "../src/model.ts";
-import { makeGenerationLayout } from "../src/treeLayout.ts";
+import { buildClanOutline } from "../src/clanOutline.ts";
 
 test("the blank self displays as Me without storing a preset name or renaming relatives", () => {
   const data = createEmpty();
@@ -56,12 +56,9 @@ test("the unused starting card disappears after a real family member is recorded
   assert.equal(data.selfId, self.id);
   assert.equal(members[0].relation, "爸爸");
   assert.equal(data.people.find((p) => p.id === self.id)!.relation, "");
-  const layout = makeGenerationLayout({ ...data, people: members });
-  assert.equal(layout.nodes.has(self.id), false);
-  assert.deepEqual(
-    layout.generations.map((row) => [row.generation, row.count]),
-    [[1, 1]],
-  );
+  const outline = buildClanOutline(data, "all");
+  assert.equal(outline.totalRelatives, 1);
+  assert.equal(outline.roots[0].primary.id, "first-member");
 });
 
 test("unnamed people with personal details, relationships or memories remain visible", () => {

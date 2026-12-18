@@ -1,5 +1,28 @@
 import type { Person } from "./model.ts";
 
+// Explicit roles also work when a parent's gender has been left blank.
+export function parentRoles(person: Person, people: readonly Person[]) {
+  if (person.parentRoles)
+    return {
+      father: person.parentRoles.father ?? "",
+      mother: person.parentRoles.mother ?? "",
+    };
+  const parents = person.parentIds
+    .map((id) => people.find((p) => p.id === id))
+    .filter((p) => p !== undefined);
+  const father =
+    parents.find(
+      (p) => p.gender === "male" || /^(爸爸|父亲|爸)$/.test(p.relation),
+    )?.id || "";
+  const mother =
+    parents.find(
+      (p) =>
+        p.id !== father &&
+        (p.gender === "female" || /^(妈妈|母亲|妈)$/.test(p.relation)),
+    )?.id || "";
+  return { father, mother };
+}
+
 // Inferred edges stay separate from user choices, so changing a source relation
 // removes its old consequences instead of turning guesses into permanent data.
 export function explicitKinship(person: Person): Person {
@@ -44,11 +67,26 @@ export function relationExclusions(
     : person;
 }
 
-export function completeKinship(input: readonly Person[]): Person[] {
+export function completeKinship(
+  input: readonly Person[],
+  roleHistory?: ReadonlyMap<string, Person>,
+): Person[] {
   const people = input.map(explicitKinship);
   const byId = new Map(
     people.filter((p) => p.kind !== "friend").map((p) => [p.id, p]),
   );
+  // Valid older records may store just one direction of a couple.
+  for (const p of byId.values()) {
+    const partner = byId.get(p.partnerId);
+    if (partner && !partner.partnerId) partner.partnerId = p.id;
+  }
+  const childrenById = new Map<string, string[]>();
+  const indexChild = (parent: string, child: string) => {
+    if (!childrenById.has(parent)) childrenById.set(parent, []);
+    childrenById.get(parent)!.push(child);
+  };
+  for (const child of byId.values())
+    for (const parent of child.parentIds) indexChild(parent, child.id);
   const inferredParents = new Map<string, string[]>();
   const inferredSiblings = new Map<string, string[]>();
   function blockedSibling(a: Person, b: Person) {
@@ -94,9 +132,10 @@ export function completeKinship(input: readonly Person[]): Person[] {
       const p = byId.get(queue[i])!;
       const links: [string, number][] = [
         ...p.parentIds.map((id): [string, number] => [id, -1]),
-        ...[...byId.values()]
-          .filter((c) => c.parentIds.includes(p.id))
-          .map((c): [string, number] => [c.id, 1]),
+        ...(childrenById.get(p.id) ?? []).map((id): [string, number] => [
+          id,
+          1,
+        ]),
         ...[p.partnerId, ...(p.siblingIds ?? [])].map(
           (id): [string, number] => [id, 0],
         ),
@@ -117,7 +156,11 @@ export function completeKinship(input: readonly Person[]): Person[] {
       !compatibleParent(child, parent)
     )
       return false;
+    // Resolve existing roles before adding the candidate. A gender hint for
+    // the new parent must not displace an already known parent of that role.
+    const roles = { ...(child.parentRoles ?? parentRoles(child, people)) };
     child.parentIds = [...child.parentIds, id];
+    indexChild(id, child.id);
     inferredParents.set(child.id, [
       ...(inferredParents.get(child.id) ?? []),
       id,
@@ -129,7 +172,6 @@ export function completeKinship(input: readonly Person[]): Person[] {
         : parent.gender === "female"
           ? "mother"
           : undefined);
-    const roles = { ...child.parentRoles };
     if (slot && !roles[slot]) roles[slot] = id;
     for (const parentId of child.parentIds) {
       const gender = byId.get(parentId)?.gender;
@@ -138,13 +180,7 @@ export function completeKinship(input: readonly Person[]): Person[] {
       if (gender === "female" && !roles.mother && roles.father !== parentId)
         roles.mother = parentId;
     }
-    if (child.parentIds.length === 2) {
-      if (roles.father && !roles.mother)
-        roles.mother = child.parentIds.find((id) => id !== roles.father);
-      if (roles.mother && !roles.father)
-        roles.father = child.parentIds.find((id) => id !== roles.mother);
-    }
-    if (Object.keys(roles).length) child.parentRoles = roles;
+    if (roles.father || roles.mother) child.parentRoles = roles;
     return true;
   }
   // Only explicit sibling links imply full siblings. Sharing one parent alone
@@ -172,16 +208,29 @@ export function completeKinship(input: readonly Person[]): Person[] {
     }
     if (group.length > 1) components.push(group);
   }
+  // Mirror direct choices even if contradictory evidence rules out treating
+  // the entire component as full siblings. The reverse alone is not a source.
+  for (const p of byId.values())
+    for (const id of p.siblingIds ?? []) {
+      const sibling = byId.get(id);
+      if (sibling) addSibling(p, sibling);
+    }
+  const compatibleGroups = components.filter((group) => {
+    const ids = new Set(group.map((p) => p.id));
+    return !group.some(
+      (p) =>
+        ids.has(p.partnerId) || p.excludedSiblingIds?.some((id) => ids.has(id)),
+    );
+  });
   for (let pass = 0; pass <= people.length; pass++) {
     let changed = false;
-    for (const group of components) {
+    for (const group of compatibleGroups) {
       const parents = [...new Set(group.flatMap((p) => p.parentIds))];
-      const fathers = new Set(
-        group.map((p) => p.parentRoles?.father).filter(Boolean),
-      );
-      const mothers = new Set(
-        group.map((p) => p.parentRoles?.mother).filter(Boolean),
-      );
+      // Older backups have parent IDs but no role map. Use the same roles
+      // the editor displays rather than inferring a second, conflicting role.
+      const knownRoles = group.map((p) => parentRoles(p, people));
+      const fathers = new Set(knownRoles.map((r) => r.father).filter(Boolean));
+      const mothers = new Set(knownRoles.map((r) => r.mother).filter(Boolean));
       if (
         parents.length > 2 ||
         fathers.size > 1 ||
@@ -228,13 +277,34 @@ export function completeKinship(input: readonly Person[]): Person[] {
   for (const group of children.values())
     for (let i = 0; i < group.length; i++)
       for (let j = i + 1; j < group.length; j++) addSibling(group[i], group[j]);
-  return people.map((p) => ({
-    ...p,
-    ...(inferredParents.has(p.id)
-      ? { inferredParentIds: inferredParents.get(p.id) }
-      : {}),
-    ...(inferredSiblings.has(p.id)
-      ? { inferredSiblingIds: inferredSiblings.get(p.id) }
-      : {}),
-  }));
+  return people.map((p, index) => {
+    const parents = inferredParents.get(p.id);
+    const before = roleHistory?.get(p.id) ?? input[index];
+    // Consult saved labels only AFTER inference. They can't establish a link,
+    // propagate to siblings, displace a fresh role, or transfer to a new ID.
+    if (parents && before.parentRoles) {
+      for (const [slot, opposite] of [
+        ["father", "mother"],
+        ["mother", "father"],
+      ] as const) {
+        const id = before.parentRoles[slot];
+        if (
+          id &&
+          before.inferredParentIds?.includes(id) &&
+          before.parentIds.includes(id) &&
+          parents.includes(id) &&
+          !p.parentRoles?.[slot] &&
+          p.parentRoles?.[opposite] !== id
+        )
+          p.parentRoles = { ...p.parentRoles, [slot]: id };
+      }
+    }
+    return {
+      ...p,
+      ...(parents ? { inferredParentIds: parents } : {}),
+      ...(inferredSiblings.has(p.id)
+        ? { inferredSiblingIds: inferredSiblings.get(p.id) }
+        : {}),
+    };
+  });
 }

@@ -1,64 +1,88 @@
-import { generationName } from "./generations";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import {
-  ArrowRight,
   Cake,
   ChevronRight,
+  Compass,
   Database,
   Heart,
   Home,
-  Leaf,
   MapPin,
   Pencil,
   Phone,
   Plus,
   Trash2,
-  X,
   UserRoundPlus,
+  X,
 } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { Memorial } from "./Memorial";
+import { generationName } from "./generations";
+import { deriveBranches, parentRoles } from "./kinship";
+import type { KinshipResolution } from "./kinshipTitle";
 import {
   ageLabel,
   branchInfo,
   familyName,
-  personName,
   isFriend,
-  relationshipPath,
-  visibleFamilyMembers,
   maritalStatusInfo,
+  personName,
+  visibleFamilyMembers,
 } from "./model";
-import { deriveBranches } from "./kinship";
-import { lunarBirthday } from "./birthday";
 import type { FamilyData, Person } from "./model";
+import type { QuickAddKind } from "./FocusView";
+import { useLunarBirthday } from "./useLunarBirthday";
 
-export function Brand({ large = false }: { large?: boolean }) {
+export function Brand({ compact = false }: { compact?: boolean }) {
   return (
-    <div className={`brand ${large ? "brand-large" : ""}`}>
-      <span className="brand-mark">
-        <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
-          <path
-            d="M24 37V21M24 29L14 19M24 24L34 14"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
+    <div className={`brand ${compact ? "brand-compact" : ""}`}>
+      <span className="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 36 36" fill="none">
+          <rect
+            width="36"
+            height="36"
+            rx="10"
+            fill="currentColor"
+            fillOpacity="0.1"
           />
-          <path d="M23 20C11 23 10 7 10 7S24 6 23 20Z" fill="currentColor" />
-          <path d="M27 16C26 5 40 7 40 7S41 20 27 20" fill="#a9c394" />
-          <path d="M16 27C8 29 6 20 6 20S16 18 18 26" fill="#a9c394" />
-          <path d="M27 30C26 21 38 23 38 23S38 34 27 34" fill="currentColor" />
+          <circle cx="18" cy="11" r="3.5" fill="currentColor" />
+          <circle
+            cx="10.5"
+            cy="24"
+            r="3"
+            fill="currentColor"
+            fillOpacity="0.72"
+          />
+          <circle
+            cx="25.5"
+            cy="24"
+            r="3"
+            fill="currentColor"
+            fillOpacity="0.72"
+          />
+          <path
+            d="M18 14.5V19M18 19H10.5V21M18 19H25.5V21"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         </svg>
       </span>
-      <span>
-        <strong>
-          家族<span className="brand-dot">.</span>
-        </strong>
-        <small>把家人，放在心上</small>
+      <span className="brand-text">
+        <strong>家族</strong>
+        {!compact && <small>亲属称呼与关系速查</small>}
       </span>
     </div>
   );
 }
+
+/**
+ * Native <dialog> modal sheet following Modern Web Guidance:
+ * uses showModal(), native top-layer, Escape handling (delegated to onClose so
+ * dirty-form guards work consistently), closedby with fallback, and
+ * visualViewport IME scrolling for Android WebView.
+ */
 export function Sheet({
   title,
   onClose,
@@ -72,123 +96,122 @@ export function Sheet({
   wide?: boolean;
   dismissOnBackdrop?: boolean;
 }) {
-  const ref = useRef<HTMLDivElement>(null),
-    closeRef = useRef(onClose);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  const titleId = useId();
+
   useEffect(() => {
     closeRef.current = onClose;
   }, [onClose]);
+
   useEffect(() => {
-    const sheet = ref.current!;
-    const backdrop = sheet.parentElement!;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+
+    const handleClose = () => {
+      // Ignore stale async `close` events queued by a prior effect cleanup (e.g. React StrictMode).
+      if (dialog.open) return;
+      closeRef.current();
+    };
+    const handleCancel = (e: Event) => {
+      e.preventDefault();
+      closeRef.current();
+    };
+
+    dialog.addEventListener("close", handleClose);
+    dialog.addEventListener("cancel", handleCancel);
+
+    // Fallback light-dismiss when native `closedby` is unsupported.
+    let cleanupLightDismiss: (() => void) | undefined;
+    if (dismissOnBackdrop && !("closedBy" in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const isOutside = (e: PointerEvent) => {
+        const r = dialog.getBoundingClientRect();
+        return (
+          e.clientX < r.left ||
+          e.clientX > r.right ||
+          e.clientY < r.top ||
+          e.clientY > r.bottom
+        );
+      };
+      const onDown = (e: PointerEvent) => {
+        pressedOutside = isOutside(e);
+      };
+      const onUp = (e: PointerEvent) => {
+        if (pressedOutside && isOutside(e)) closeRef.current();
+        pressedOutside = false;
+      };
+      dialog.addEventListener("pointerdown", onDown);
+      dialog.addEventListener("pointerup", onUp);
+      cleanupLightDismiss = () => {
+        dialog.removeEventListener("pointerdown", onDown);
+        dialog.removeEventListener("pointerup", onUp);
+      };
+    }
+
+    return () => {
+      dialog.removeEventListener("close", handleClose);
+      dialog.removeEventListener("cancel", handleCancel);
+      cleanupLightDismiss?.();
+      if (dialog.open) dialog.close();
+    };
+  }, [dismissOnBackdrop]);
+
+  // Keep focused form fields visible above Android IME keyboard
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const scroller = bodyRef.current;
+    if (!dialog || !scroller) return;
     const viewport = window.visualViewport;
     let frame = 0;
+
     function update() {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const height = viewport?.height ?? window.innerHeight;
-        const top = viewport?.offsetTop ?? 0;
-        backdrop.style.setProperty("--sheet-viewport-height", `${height}px`);
-        backdrop.style.setProperty("--sheet-viewport-top", `${top}px`);
+        dialog!.style.setProperty("--sheet-viewport-height", `${height}px`);
         const active = document.activeElement;
         if (
           !(active instanceof HTMLElement) ||
-          !sheet.contains(active) ||
+          !scroller!.contains(active) ||
           !active.matches("input:not([type=file]), textarea, select")
         )
           return;
-        const bounds = sheet.getBoundingClientRect();
-        const field = active.getBoundingClientRect();
-        const header =
-          sheet.querySelector(".sheet-header")?.getBoundingClientRect()
-            .height ?? 0;
-        const footer =
-          sheet.querySelector(".sticky-actions")?.getBoundingClientRect()
-            .height ?? 0;
-        const visibleTop = Math.max(bounds.top, top) + header + 16;
-        const visibleBottom =
-          Math.min(bounds.bottom, top + height) - footer - 16;
-        // Scroll this sheet alone; moving the page can put a fixed dialog under the IME.
-        const delta =
-          field.height > visibleBottom - visibleTop || field.top < visibleTop
-            ? field.top - visibleTop
-            : field.bottom > visibleBottom
-              ? field.bottom - visibleBottom
-              : 0;
-        if (delta) sheet.scrollTop += delta;
+        active.scrollIntoView({ block: "center", behavior: "instant" });
       });
     }
+
     update();
     viewport?.addEventListener("resize", update);
-    viewport?.addEventListener("scroll", update);
-    window.addEventListener("resize", update);
-    sheet.addEventListener("focusin", update);
+    scroller.addEventListener("focusin", update);
     return () => {
       cancelAnimationFrame(frame);
       viewport?.removeEventListener("resize", update);
-      viewport?.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-      sheet.removeEventListener("focusin", update);
+      scroller.removeEventListener("focusin", update);
     };
   }, []);
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null,
-      el = ref.current!;
-    el.focus({ preventScroll: true });
-    const keydown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        closeRef.current();
-      }
-      if (e.key === "Tab") {
-        const items = [
-          ...el.querySelectorAll<HTMLElement>(
-            'button, input, textarea, select, a[href], [tabindex="0"]',
-          ),
-        ].filter(
-          (i) => !i.hasAttribute("disabled") && i.getClientRects().length,
-        );
-        const first = items[0],
-          last = items[items.length - 1];
-        if (
-          e.shiftKey &&
-          (document.activeElement === first || document.activeElement === el)
-        ) {
-          e.preventDefault();
-          last?.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first?.focus();
-        }
-      }
-    };
-    el.addEventListener("keydown", keydown);
-    const old = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      el.removeEventListener("keydown", keydown);
-      document.body.style.overflow = old;
-      previous?.focus({ preventScroll: true });
-    };
-  }, []);
+
   return (
-    <div
-      className="sheet-backdrop"
-      onClick={(e) => {
-        if (dismissOnBackdrop && e.target === e.currentTarget) onClose();
-      }}
+    <dialog
+      ref={dialogRef}
+      className={`sheet-dialog ${wide ? "sheet-wide" : ""}`}
+      aria-labelledby={titleId}
+      {...({ closedby: dismissOnBackdrop ? "any" : "closerequest" } as Record<
+        string,
+        string
+      >)}
     >
-      <div
-        ref={ref}
-        className={`sheet ${wide ? "sheet-wide" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        tabIndex={-1}
-      >
-        <div className="sheet-handle" />
+      <div className="sheet-surface">
         <header className="sheet-header">
-          <h2>{title}</h2>
+          <h1 id={titleId} className="sheet-title">
+            {title}
+          </h1>
           <button
+            type="button"
             className="icon-button"
             aria-label="关闭面板"
             onClick={onClose}
@@ -196,11 +219,14 @@ export function Sheet({
             <X size={20} />
           </button>
         </header>
-        {children}
+        <div className="sheet-body" ref={bodyRef}>
+          {children}
+        </div>
       </div>
-    </div>
+    </dialog>
   );
 }
+
 export function Empty({
   icon,
   title,
@@ -211,21 +237,24 @@ export function Empty({
   icon: ReactNode;
   title: string;
   text: string;
-  action: () => void;
-  actionLabel: string;
+  action?: () => void;
+  actionLabel?: string;
 }) {
   return (
     <div className="empty-state">
-      <span>{icon}</span>
+      <span className="empty-icon">{icon}</span>
       <h3>{title}</h3>
       <p>{text}</p>
-      <button className="button soft" onClick={action}>
-        <Plus size={16} />
-        {actionLabel}
-      </button>
+      {action && actionLabel && (
+        <button type="button" className="button primary" onClick={action}>
+          <Plus size={16} />
+          {actionLabel}
+        </button>
+      )}
     </div>
   );
 }
+
 export function Confirmation({
   text,
   label,
@@ -242,14 +271,20 @@ export function Confirmation({
   return (
     <div className="confirm-body">
       <span className={`confirm-icon ${danger ? "danger" : ""}`}>
-        {danger ? <Trash2 size={26} /> : <Database size={26} />}
+        {danger ? <Trash2 size={24} /> : <Database size={24} />}
       </span>
       <p>{text}</p>
       <div className="form-actions">
-        <button className="button secondary" onClick={onCancel}>
+        <button
+          type="button"
+          className="button secondary"
+          autoFocus
+          onClick={onCancel}
+        >
           取消
         </button>
         <button
+          type="button"
           className={`button ${danger ? "danger-button" : "primary"}`}
           onClick={onConfirm}
         >
@@ -259,231 +294,357 @@ export function Confirmation({
     </div>
   );
 }
+
 export function Profile({
   person,
   data,
+  kinships,
   onEdit,
-  onMemory,
-  onLocate,
+  onFocus,
   onSelect,
+  onQuickAdd,
   onDelete,
   onFriend,
 }: {
   person: Person;
   data: FamilyData;
+  kinships: ReadonlyMap<string, KinshipResolution>;
   onEdit: () => void;
-  onMemory: () => void;
-  onLocate: () => void;
+  onFocus: () => void;
   onSelect: (p: Person) => void;
+  onQuickAdd: (kind: QuickAddKind, anchor: Person) => void;
   onDelete?: () => void;
   onFriend: () => void;
 }) {
-  const family = data.families.find((f) => f.id === person.familyId)!,
-    years = ageLabel(person),
-    path =
-      person.id === data.selfId || isFriend(person)
-        ? []
-        : relationshipPath(data, person.id),
-    host = data.people.find((p) => p.id === person.friendOfId),
-    birth = person.birthdayParts,
-    birthdayLabel = person.birthday
-      ? person.birthday.replaceAll("-", ".")
-      : birth
-        ? `${birth.year ? `${birth.year}年` : ""}${birth.month ? `${birth.month}月` : ""}${birth.day ? `${birth.day}日` : ""}`
-        : "";
-  const records = data.memories
-    .filter((m) => m.personId === person.id)
-    .sort((a, b) => b.date.localeCompare(a.date));
-  const relatives = visibleFamilyMembers(data).filter(
+  const family = data.families.find((f) => f.id === person.familyId);
+  const years = ageLabel(person);
+  const kin = kinships.get(person.id);
+  const host = data.people.find((p) => p.id === person.friendOfId);
+  const birth = person.birthdayParts;
+  const birthdayLabel = person.birthday
+    ? person.birthday.replaceAll("-", ".")
+    : birth
+      ? `${birth.year ? `${birth.year}年` : ""}${birth.month ? `${birth.month}月` : ""}${birth.day ? `${birth.day}日` : ""}`
+      : "";
+  const lunarText = useLunarBirthday(person.birthday);
+  const visible = visibleFamilyMembers(data);
+  const relatives = visible.filter(
     (p) => p.familyId === person.familyId && !isFriend(p),
   );
+  const roles = parentRoles(
+    person,
+    visible.filter((p) => !isFriend(p)),
+  );
+  const canAddFather = person.parentIds.length < 2 && !roles.father;
+  const canAddMother = person.parentIds.length < 2 && !roles.mother;
+  const hasPartner = Boolean(person.partnerId);
+  const isSelf = person.id === data.selfId;
+
+  const hasDetails = Boolean(
+    person.maritalStatus ||
+      birthdayLabel ||
+      person.address ||
+      person.phone ||
+      person.occupation,
+  );
+
   return (
     <div className="profile-content">
-      <div className="profile-cover">
-        <span>FAMILY IS A FEELING</span>
-        <button
-          className="profile-edit"
-          aria-label={`编辑${personName(person, data.selfId)}的资料`}
-          onClick={onEdit}
-        >
-          <Pencil size={16} />
+      {/* Identity Header */}
+      <div className="profile-hero">
+        <Avatar person={person} size={68} shape="rounded" />
+        <div className="profile-hero-info">
+          <div className="profile-name-line">
+            <h2>{personName(person, data.selfId)}</h2>
+            {person.gender === "male" && (
+              <span className="gender-tag is-male" aria-label="男">
+                男
+              </span>
+            )}
+            {person.gender === "female" && (
+              <span className="gender-tag is-female" aria-label="女">
+                女
+              </span>
+            )}
+          </div>
+          {!isSelf && kin?.primaryCallout && (
+            <div className="profile-callout-row">
+              <span
+                className={`callout-pill is-large ${kin.isInferred ? "is-inferred" : ""}`}
+              >
+                {kin.isInferred ? "推算：" : "叫 "}
+                {kin.primaryCallout}
+              </span>
+            </div>
+          )}
+          <p className="profile-subline">
+            {person.deceased ? <Memorial /> : years || "年龄未填"}
+            {" · "}
+            {isFriend(person) ? "朋友" : generationName(person.generation)}
+            {family && !isFriend(person) && familyName(family, data.people)
+              ? ` · ${familyName(family, data.people)}`
+              : ""}
+          </p>
+        </div>
+      </div>
+
+      {/* Primary Action Buttons */}
+      <div className="profile-actions-bar">
+        <button type="button" className="button primary" onClick={onFocus}>
+          <Compass size={16} />
+          以 TA 为中心看关系
+        </button>
+        <button type="button" className="button secondary" onClick={onEdit}>
+          <Pencil size={15} />
           编辑资料
         </button>
-        <Leaf className="cover-leaf" size={94} strokeWidth={0.5} />
       </div>
-      <div className="profile-identity">
-        <Avatar person={person} size={78} />
-        {person.id !== data.selfId && (person.relation || isFriend(person)) && (
-          <span className="relation-badge">{person.relation || "朋友"}</span>
-        )}
-        <h2>
-          {personName(person, data.selfId)}
-          <span>
-            {person.gender === "male"
-              ? "♂"
-              : person.gender === "female"
-                ? "♀"
-                : ""}
-          </span>
-        </h2>
-        <p>
-          {person.deceased ? <Memorial /> : years || "年龄待补充"}
-          <i />
-          {person.occupation ||
-            (isFriend(person) ? "朋友" : generationName(person.generation))}
-        </p>
-        <div className="profile-tags">
-          {person.tags.map((t) => (
-            <span key={t}>{t}</span>
-          ))}
-        </div>
-      </div>
-      <div className="profile-details">
-        {person.maritalStatus && (
-          <div>
-            <Heart size={16} />
-            <span>婚姻</span>
-            <strong>{maritalStatusInfo[person.maritalStatus]}</strong>
-          </div>
-        )}
-        {birthdayLabel && (
-          <div>
-            <Cake size={16} />
-            <span>生日</span>
-            <strong>
-              {birthdayLabel}
-              <small>
-                {person.birthday
-                  ? `农历 · ${lunarBirthday(person.birthday)}`
-                  : "完整填写年月日后换算农历"}
-              </small>
-            </strong>
-          </div>
-        )}
-        <div>
-          <MapPin size={16} />
-          <span>住址</span>
-          <strong>{person.address || "还没有记录"}</strong>
-        </div>
-        <div>
-          <Phone size={16} />
-          <span>联系</span>
-          {person.phone ? (
-            <a href={`tel:${person.phone}`}>{person.phone}</a>
-          ) : (
-            <strong className="muted">还没有记录</strong>
-          )}
-        </div>
-      </div>
-      <div className="profile-section">
-        <h3>
-          <span>我们怎么相连</span>
-          <button onClick={onLocate}>
-            在图中查看 <ArrowRight size={12} />
-          </button>
-        </h3>
-        {isFriend(person) ? (
-          <p className="small-muted">
-            {host ? `${personName(host, data.selfId)}的朋友` : "暂未关联家人"}
-          </p>
-        ) : person.id === data.selfId ? null : path.length ? (
-          <div className="relation-path">
-            {path.map((p, i) => (
-              <div key={p.id}>
-                {i > 0 && <ChevronRight size={12} />}
-                <button onClick={() => onSelect(p)}>
-                  <Avatar person={p} size={25} />
-                  <span>{personName(p, data.selfId)}</span>
+
+      {/* Kinship Path Explanation */}
+      {!isSelf && (
+        <section className="profile-block">
+          <h3>怎么连上的</h3>
+          {isFriend(person) ? (
+            <p className="small-muted">
+              {kin?.summary ||
+                (host
+                  ? `${personName(host, data.selfId)}的朋友`
+                  : "暂未关联家人")}
+            </p>
+          ) : kin && kin.steps.length > 0 ? (
+            <>
+              {kin.summary && (
+                <p className="profile-kin-summary">{kin.summary}</p>
+              )}
+              <div className="kinship-chain">
+                <button
+                  type="button"
+                  className="chain-node is-self"
+                  onClick={() => {
+                    const self = data.people.find((p) => p.id === data.selfId);
+                    if (self) onSelect(self);
+                  }}
+                >
+                  我
                 </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="small-muted">可编辑父母或伴侣关系，补充亲属连线。</p>
-        )}
-        {!isFriend(person) && (
-          <>
-            <div className="profile-family">
-              <span className="small-house">
-                <Home size={16} />
-              </span>
-              <div>
-                <strong>{familyName(family, data.people)}</strong>
-                <small>
-                  {[...(deriveBranches(data).get(person.id) ?? [])]
-                    .map((b) => branchInfo[b].label)
-                    .join(" / ")}{" "}
-                  · {relatives.length} 位家人
-                </small>
-              </div>
-              <div className="avatar-stack">
-                {relatives
-                  .filter((p) => p.id !== person.id)
-                  .slice(0, 3)
-                  .map((p) => (
+                {kin.steps.map((step) => (
+                  <span className="chain-segment" key={step.person.id}>
+                    <span className="chain-arrow">
+                      <em>{step.edgeLabel}</em>
+                      <ChevronRight size={12} />
+                    </span>
                     <button
-                      key={p.id}
-                      onClick={() => onSelect(p)}
-                      aria-label={`查看${personName(p, data.selfId)}`}
+                      type="button"
+                      className={`chain-node ${step.person.id === person.id ? "is-current" : ""}`}
+                      onClick={() => onSelect(step.person)}
                     >
-                      <Avatar person={p} size={27} />
+                      {personName(step.person, data.selfId)}
                     </button>
-                  ))}
+                  </span>
+                ))}
               </div>
-            </div>
+            </>
+          ) : (
+            <p className="small-muted">
+              暂未与「我」建立连线，点击上方“编辑资料”关联父母、伴侣或兄弟姐妹即可自动理清称呼。
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* Quick Add Relatives */}
+      {!isFriend(person) && (
+        <section className="profile-block">
+          <h3>快捷添加亲属</h3>
+          <div className="quick-add-strip is-left">
+            {canAddFather && (
+              <button
+                type="button"
+                className="quick-add-btn"
+                onClick={() => onQuickAdd("father", person)}
+              >
+                <Plus size={13} />
+                父亲
+              </button>
+            )}
+            {canAddMother && (
+              <button
+                type="button"
+                className="quick-add-btn"
+                onClick={() => onQuickAdd("mother", person)}
+              >
+                <Plus size={13} />
+                母亲
+              </button>
+            )}
+            {!hasPartner && (
+              <button
+                type="button"
+                className="quick-add-btn"
+                onClick={() => onQuickAdd("partner", person)}
+              >
+                <Plus size={13} />
+                伴侣
+              </button>
+            )}
             <button
-              className="button soft full-width profile-add-friend"
+              type="button"
+              className="quick-add-btn"
+              onClick={() => onQuickAdd("sibling", person)}
+            >
+              <Plus size={13} />
+              兄弟姐妹
+            </button>
+            <button
+              type="button"
+              className="quick-add-btn"
+              onClick={() => onQuickAdd("child", person)}
+            >
+              <Plus size={13} />
+              子女
+            </button>
+            <button
+              type="button"
+              className="quick-add-btn"
               onClick={onFriend}
             >
-              <UserRoundPlus size={15} />
-              为这位家人添加朋友
+              <UserRoundPlus size={13} />
+              朋友
             </button>
-          </>
-        )}
-      </div>
-      {person.note && (
-        <div className="profile-section">
-          <h3>
-            <span>生活与近况</span>
-            <Heart size={13} />
-          </h3>
-          <p className="profile-note">{person.note}</p>
-        </div>
+          </div>
+        </section>
       )}
-      <div className="profile-section">
-        <h3>
-          <span>最近的往来</span>
-          <small>{records.length} 次记录</small>
-        </h3>
-        {records.length ? (
-          <div className="mini-timeline">
-            {records.slice(0, 2).map((m) => (
-              <div key={m.id}>
-                <i />
-                <time>
-                  {m.date ? m.date.slice(5).replace("-", ".") : "日期待补充"}
-                  <span>{m.kind}</span>
-                </time>
-                <strong>{m.title || "未命名往来"}</strong>
+
+      {/* Household Members */}
+      {!isFriend(person) && family && relatives.length > 1 && (
+        <section className="profile-block">
+          <h3>
+            <span>
+              <Home size={14} />{" "}
+              {familyName(family, data.people) || "同家庭成员"}
+            </span>
+            <small>
+              {[...(deriveBranches(data).get(person.id) ?? [])]
+                .map((b) => branchInfo[b].label)
+                .join(" / ")}
+            </small>
+          </h3>
+          <div className="sibling-chips">
+            {relatives
+              .filter((p) => p.id !== person.id)
+              .map((member) => {
+                const mKin = kinships.get(member.id);
+                return (
+                  <button
+                    type="button"
+                    key={member.id}
+                    className="sibling-chip tone-neutral"
+                    onClick={() => onSelect(member)}
+                  >
+                    <Avatar person={member} size={28} shape="rounded" />
+                    <span className="sibling-chip-text">
+                      <strong>{personName(member, data.selfId)}</strong>
+                      {member.id === data.selfId ? (
+                        <em>我</em>
+                      ) : mKin?.primaryCallout ? (
+                        <em>{mKin.primaryCallout}</em>
+                      ) : null}
+                    </span>
+                  </button>
+                );
+              })}
+          </div>
+        </section>
+      )}
+
+      {/* Personal Details (only filled ones!) */}
+      {hasDetails && (
+        <section className="profile-block">
+          <h3>基本资料</h3>
+          <dl className="profile-dl">
+            {person.phone && (
+              <div>
+                <dt>
+                  <Phone size={14} />
+                  电话
+                </dt>
+                <dd>
+                  <a className="phone-link" href={`tel:${person.phone}`}>
+                    {person.phone}
+                  </a>
+                </dd>
               </div>
+            )}
+            {person.address && (
+              <div>
+                <dt>
+                  <MapPin size={14} />
+                  住址
+                </dt>
+                <dd>{person.address}</dd>
+              </div>
+            )}
+            {birthdayLabel && (
+              <div>
+                <dt>
+                  <Cake size={14} />
+                  生日
+                </dt>
+                <dd>
+                  {birthdayLabel}
+                  {person.birthday && lunarText && (
+                    <small> · 农历 {lunarText}</small>
+                  )}
+                </dd>
+              </div>
+            )}
+            {person.occupation && (
+              <div>
+                <dt>职业</dt>
+                <dd>{person.occupation}</dd>
+              </div>
+            )}
+            {person.maritalStatus && (
+              <div>
+                <dt>
+                  <Heart size={14} />
+                  婚姻
+                </dt>
+                <dd>{maritalStatusInfo[person.maritalStatus]}</dd>
+              </div>
+            )}
+          </dl>
+        </section>
+      )}
+
+      {person.tags.length > 0 && (
+        <section className="profile-block">
+          <h3>特征标签</h3>
+          <div className="tag-list">
+            {person.tags.map((t) => (
+              <span key={t} className="tag-chip">
+                {t}
+              </span>
             ))}
           </div>
-        ) : (
-          <p className="small-muted">还没有记录，记下下一次见面或问候吧。</p>
-        )}
-        <button className="button soft full-width" onClick={onMemory}>
-          <Plus size={15} />
-          记一笔往来
-        </button>
-      </div>
-      <div className="profile-bottom">
-        {onDelete && (
-          <button className="delete-link" onClick={onDelete}>
-            <Trash2 size={13} />
-            删除{isFriend(person) ? "朋友" : "家人"}
+        </section>
+      )}
+
+      {person.note && (
+        <section className="profile-block">
+          <h3>备注</h3>
+          <p className="profile-note">{person.note}</p>
+        </section>
+      )}
+
+      {onDelete && (
+        <div className="profile-danger-zone">
+          <button type="button" className="delete-link" onClick={onDelete}>
+            <Trash2 size={14} />
+            删除{isFriend(person) ? "朋友" : "这位家人"}
           </button>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

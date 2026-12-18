@@ -5,9 +5,9 @@ import {
   createEmpty,
   isBlankStarter,
   saveFamilyPerson,
-  upcomingBirthdays,
   validateData,
 } from "../src/model.ts";
+import { upcomingBirthdays } from "../src/birthday.ts";
 
 test("old backups remain valid and optional deceased state survives editing and backup", () => {
   const data = createEmpty();

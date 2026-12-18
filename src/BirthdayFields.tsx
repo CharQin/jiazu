@@ -1,5 +1,6 @@
-import { birthdayError, completeBirthday, lunarBirthday } from "./birthday";
-import type { BirthdayParts } from "./birthday";
+import { birthdayError, completeBirthday } from "./birthdayDate";
+import type { BirthdayParts } from "./birthdayDate";
+import { useLunarBirthday } from "./useLunarBirthday";
 
 export function BirthdayFields({
   value,
@@ -10,6 +11,7 @@ export function BirthdayFields({
 }) {
   const date = completeBirthday(value);
   const error = birthdayError(value);
+  const lunar = useLunarBirthday(date);
   return (
     <fieldset className="birthday-editor span-two">
       <legend>公历生日</legend>
@@ -45,7 +47,9 @@ export function BirthdayFields({
       >
         {error ||
           (date
-            ? `农历 · ${lunarBirthday(date)}`
+            ? lunar
+              ? `农历 · ${lunar}`
+              : "正在换算农历…"
             : "年月日可留空，完整填写后自动换算农历")}
       </p>
     </fieldset>

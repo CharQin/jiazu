@@ -6,7 +6,6 @@ import {
   familyName,
   saveFamilyPerson,
 } from "../src/model.ts";
-import { makeGenerationLayout } from "../src/treeLayout.ts";
 import type { Person } from "../src/model.ts";
 
 test("household naming prioritizes generation, then the oldest birthday", () => {
@@ -111,9 +110,6 @@ test("a deceased household head is replaced by the oldest living elder and updat
   assert.equal(familyName(family, data.people), "年长长辈一家");
   setDeceased("older", true);
   assert.equal(familyName(family, data.people), "另一位长辈一家");
-  assert.ok(
-    makeGenerationLayout(data).groups.every((g) => g.name === "另一位长辈一家"),
-  );
   setDeceased("younger", true);
   assert.equal(familyName(family, data.people), "年轻一代一家");
   setDeceased("ancestor", false);
@@ -180,7 +176,6 @@ test("renaming an unnamed person changes only their record and retains card orde
     kind: "friend",
   });
   const ids = data.people.map((p) => p.id);
-  const positions = makeGenerationLayout(data).nodes;
   const input = structuredClone(data);
   data = saveFamilyPerson(data, {
     ...data.people.find((p) => p.id === "person-a")!,
@@ -195,7 +190,6 @@ test("renaming an unnamed person changes only their record and retains card orde
     data.people.map((p) => p.id),
     ids,
   );
-  assert.deepEqual(makeGenerationLayout(data).nodes, positions);
   assert.equal(input.people.find((p) => p.id === "person-a")!.name, "");
   data = saveFamilyPerson(data, {
     ...data.people.find((p) => p.id === "friend")!,
@@ -226,10 +220,7 @@ test("new households require no name and every tree row shares the derived label
     name: "子女",
     generation: 2,
   });
-  const labels = makeGenerationLayout(data)
-    .groups.filter((g) => g.familyId === family.id)
-    .map((g) => g.name);
-  assert.deepEqual(labels, ["新家庭长辈一家", "新家庭长辈一家"]);
+  assert.equal(familyName(family, data.people), "新家庭长辈一家");
   data = saveFamilyPerson(data, {
     ...data.people.find((p) => p.id === "new-person")!,
     name: "已改名",
